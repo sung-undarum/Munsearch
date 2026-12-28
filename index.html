@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>캡처 글자 찾기</title>
+<meta name="description" content="Google Drive에 모아 둔 캡처를 이미지 속 글자로 찾습니다.">
+<meta name="theme-color" content="#eef0f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12161e" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>캡처 글자 찾기</h1>
+    <button id="openSources" type="button">폴더 관리</button>
+    <button id="openSettings" type="button">설정</button>
+  </div>
+  <div class="find">
+    <input id="q" type="search" placeholder="이미지 속 글자로 찾기" aria-label="이미지 속 글자로 찾기" autocomplete="off" enterkeyhint="search">
+    <select id="filter" aria-label="폴더 고르기" hidden></select>
+  </div>
+  <div id="work" class="work" hidden>
+    <progress id="workBar" aria-label="글자 인식 진행"></progress>
+    <span id="workText"></span>
+    <button id="workBtn" type="button">잠시 멈춤</button>
+  </div>
+</header>
+
+<main>
+  <section id="start" class="start" hidden>
+    <h2>Drive 폴더 링크를 넣어 주세요</h2>
+    <p>폴더 안의 캡처에서 글자를 읽어 두고, 그 글자로 이미지를 찾습니다. 글자 인식은 이 기기 안에서 합니다.</p>
+    <div id="startSlot"></div>
+  </section>
+  <div id="summary" class="summary" hidden>
+    <p id="count" aria-live="polite"></p>
+    <button id="selectBtn" type="button">여러 장 선택</button>
+  </div>
+  <div id="grid" class="grid"></div>
+  <div id="more"></div>
+</main>
+
+<div id="tray" class="tray" hidden>
+  <span id="trayCount"></span>
+  <button id="trayDown" type="button">다운로드</button>
+  <button id="trayShare" type="button">공유</button>
+  <button id="trayDone" type="button" class="plain">선택 끝내기</button>
+</div>
+
+<dialog id="sources" aria-labelledby="sourcesTitle">
+  <div class="head"><h2 id="sourcesTitle">폴더 관리</h2><button type="button" data-close>닫기</button></div>
+  <div id="sourcesSlot">
+    <form id="addForm" class="add">
+      <label for="links">Google Drive 링크</label>
+      <textarea id="links" rows="2" placeholder="https://drive.google.com/drive/folders/…" spellcheck="false"></textarea>
+      <p class="hint">공유 설정이 ‘링크가 있는 모든 사용자’인 폴더나 이미지. 여러 개면 줄을 바꿔 넣으세요.</p>
+      <p id="addMsg" class="msg" role="status"></p>
+      <button class="go" id="addBtn">불러오기</button>
+    </form>
+  </div>
+  <ul id="sourceList" class="list"></ul>
+</dialog>
+
+<dialog id="settings" aria-labelledby="settingsTitle">
+  <div class="head"><h2 id="settingsTitle">설정</h2><button type="button" data-close>닫기</button></div>
+  <form id="keyForm" class="add">
+    <label for="key">Google Drive API 키</label>
+    <input id="key" type="text" spellcheck="false" autocomplete="off" placeholder="AIza…">
+    <p class="hint">이 기기에만 저장되고 Google에 요청할 때만 쓰입니다.</p>
+    <p id="keyMsg" class="msg" role="status"></p>
+    <button class="go">저장</button>
+  </form>
+  <details id="keyHelp">
+    <summary>API 키 만드는 방법 (무료)</summary>
+    <ol>
+      <li><a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud</a>에서 새 프로젝트를 만듭니다.</li>
+      <li><a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Drive API</a> 화면에서 ‘사용’을 누릅니다.</li>
+      <li><a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">사용자 인증 정보</a>에서 ‘사용자 인증 정보 만들기 → API 키’를 고릅니다.</li>
+      <li>키 제한에서 웹사이트에 <code id="site"></code> 를, API에 Google Drive API만 넣습니다.</li>
+      <li>만들어진 키를 위 칸에 붙여 넣습니다.</li>
+    </ol>
+  </details>
+  <section>
+    <h3>인식 결과 옮기기</h3>
+    <p class="hint">읽어 둔 글자를 파일로 내보내 다른 기기에서 다시 인식하지 않고 쓸 수 있습니다. 폴더 하나만 옮길 때는 ‘폴더 관리’의 ‘결과 파일 저장’으로 받아 그 Drive 폴더에 넣어 두면 앱이 알아서 읽습니다.</p>
+    <div class="row"><button id="exportBtn" type="button">내보내기</button><button id="importBtn" type="button">가져오기</button><input id="importFile" type="file" accept=".json,application/json" hidden></div>
+    <p id="moveMsg" class="msg" role="status"></p>
+  </section>
+  <a class="hint" href="licenses.txt" target="_blank" rel="noopener">오픈소스 고지</a>
+</dialog>
+
+<dialog id="viewer" aria-labelledby="vName">
+  <div class="head">
+    <h2 id="vName"></h2>
+    <button id="vPrev" type="button">이전</button><button id="vNext" type="button">다음</button>
+    <button type="button" data-close>닫기</button>
+  </div>
+  <div class="vbody">
+    <div class="stage"><div id="page" class="page"></div></div>
+    <aside>
+      <div class="acts">
+        <button id="vDown" type="button" class="go">다운로드</button>
+        <button id="vShare" type="button">공유</button>
+        <button id="vCopy" type="button">이미지 복사</button>
+        <button id="vText" type="button">글자 복사</button>
+      </div>
+      <p id="vState" class="msg" role="status"></p>
+      <div id="vLines" class="lines"></div>
+      <a id="vDrive" target="_blank" rel="noopener">Drive에서 열기</a>
+    </aside>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" role="status" popover="manual"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
