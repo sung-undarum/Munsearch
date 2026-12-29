@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' https://www.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' https://www.googleapis.com https://api.anthropic.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>캡처 글자 찾기</title>
 <meta name="description" content="Google Drive에 모아 둔 캡처를 이미지 속 글자로 찾습니다.">
 <meta name="theme-color" content="#eef0f3" media="(prefers-color-scheme: light)">
@@ -26,6 +26,7 @@
   <div id="work" class="work" hidden>
     <progress id="workBar" aria-label="글자 인식 진행"></progress>
     <span id="workText"></span>
+    <button id="workClaude" type="button" hidden>Claude로 빨리 읽기</button>
     <button id="workBtn" type="button">잠시 멈춤</button>
   </div>
 </header>
@@ -33,7 +34,7 @@
 <main>
   <section id="start" class="start" hidden>
     <h2>Drive 폴더 링크를 넣어 주세요</h2>
-    <p>폴더 안의 캡처에서 글자를 읽어 두고, 그 글자로 이미지를 찾습니다. 글자 인식은 이 기기 안에서 합니다.</p>
+    <p>폴더 안의 캡처에서 글자를 읽어 두고, 그 글자로 이미지를 찾습니다. 글자 인식은 이 기기 안에서 하고, 설정에서 켜면 Claude로 더 빨리 읽을 수도 있습니다.</p>
     <div id="startSlot"></div>
   </section>
   <div id="summary" class="summary" hidden>
@@ -48,6 +49,7 @@
   <span id="trayCount"></span>
   <button id="trayDown" type="button">다운로드</button>
   <button id="trayShare" type="button">공유</button>
+  <button id="trayClaude" type="button" hidden>Claude로 다시 읽기</button>
   <button id="trayDone" type="button" class="plain">선택 끝내기</button>
 </div>
 
@@ -85,6 +87,21 @@
     </ol>
   </details>
   <section>
+    <h3>Claude로 읽기 (선택, 유료)</h3>
+    <p class="hint">여러 장을 한꺼번에 읽어 빠르고, 일본어와 한자도 읽습니다. 읽을 이미지가 Anthropic 서버로 전송되고, 요금은 키 주인에게 청구됩니다.</p>
+    <form id="claudeForm" class="add">
+      <label for="cKey">Claude API 키</label>
+      <input id="cKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-ant-…">
+      <p class="hint"><a href="https://platform.claude.com/keys/api-keys" target="_blank" rel="noopener">Claude Console</a>에서 만듭니다. 이 기기에만 저장되고 내보낸 파일에는 들어가지 않습니다. 여럿이 쓰는 기기에는 넣지 마세요.</p>
+      <label for="cModel">모델</label>
+      <select id="cModel"><option value="claude-haiku-5-5">Haiku 5.5: 빠르고 쌈, 1,000장에 약 $1.5</option><option value="claude-sonnet-5-6">Sonnet 5.6: 어려운 이미지용, 1,000장에 약 $30</option></select>
+      <label class="check"><input id="cAuto" type="checkbox"> 새 이미지도 처음부터 Claude로 읽기</label>
+      <p id="cSpent" class="hint"></p>
+      <p id="cMsg" class="msg" role="status"></p>
+      <button class="go">Claude 설정 저장</button>
+    </form>
+  </section>
+  <section>
     <h3>인식 결과 옮기기</h3>
     <p class="hint">읽어 둔 글자를 파일로 내보내 다른 기기에서 다시 인식하지 않고 쓸 수 있습니다. 폴더 하나만 옮길 때는 ‘폴더 관리’의 ‘결과 파일 저장’으로 받아 그 Drive 폴더에 넣어 두면 앱이 알아서 읽습니다.</p>
     <div class="row"><button id="exportBtn" type="button">내보내기</button><button id="importBtn" type="button">가져오기</button><input id="importFile" type="file" accept=".json,application/json" hidden></div>
@@ -107,8 +124,10 @@
         <button id="vShare" type="button">공유</button>
         <button id="vCopy" type="button">이미지 복사</button>
         <button id="vText" type="button">글자 복사</button>
+        <button id="vClaude" type="button" class="wide" hidden>Claude로 다시 읽기</button>
       </div>
       <p id="vState" class="msg" role="status"></p>
+      <p id="vBy" class="hint" hidden>Claude가 읽은 글자입니다.</p>
       <div id="vLines" class="lines"></div>
       <a id="vDrive" target="_blank" rel="noopener">Drive에서 열기</a>
     </aside>

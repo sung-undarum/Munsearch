@@ -1,5 +1,5 @@
-const V = 'capture-search-1.0.0';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'drive.js', 'store.js', 'search.js', 'ocr-core.js', 'preview.js', 'ocr-worker.js', 'manifest.webmanifest', 'icon.svg'];
+const V = 'capture-search-1.1.0';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'drive.js', 'claude.js', 'store.js', 'search.js', 'ocr-core.js', 'preview.js', 'ocr-worker.js', 'manifest.webmanifest', 'icon.svg'];
 const HEAVY = 'capture-search-models-1'; // 모델이나 vendor를 바꾸면 숫자를 올린다
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));

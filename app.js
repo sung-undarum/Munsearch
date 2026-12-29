@@ -2,6 +2,7 @@ import * as db from './store.js';
 import { parseLinks, listLink, fetchImage, fetchJson, pageUrl, RESULT_NAME, getKey, setKey, hasBuiltInKey } from './drive.js';
 import { index, search, norm } from './search.js';
 import { makePreview } from './preview.js';
+import { MODELS, claudeKey, claudeModel, claudeAuto, claudeSpent, setClaude, readWithClaude } from './claude.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -30,7 +31,14 @@ const workers = [];
 const busy = new Set();
 let round = { total: 0, done: 0 }, failures = 0, wake = null;
 
-const waiting = () => [...images.values()].filter(({ im }) => im.status === 'wait' && !busy.has(im.id));
+const CLAUDE_POOL = phone ? 4 : 8;
+const again = new Set(); // Claude로 다시 읽을 이미지. 새 결과가 나올 때까지 지금 결과로 계속 찾을 수 있다
+const local = new Set(); // Claude가 못 읽어서 이 기기에서 읽을 이미지
+
+const queued = (im) => im.status === 'wait' || again.has(im.id);
+const byClaude = (im) => again.has(im.id) || (claudeAuto() && !local.has(im.id));
+const waiting = () => [...images.values()].filter(({ im }) => queued(im) && !busy.has(im.id));
+const next = (claude) => waiting().find(({ im }) => byClaude(im) === claude);
 
 function ask(slot, blob) {
   const w = (workers[slot] ??= new Worker('ocr-worker.js', { type: 'module' }));
@@ -43,33 +51,56 @@ function ask(slot, blob) {
 
 const running = new Set();
 function pump() {
-  if (!paused && getKey()) for (let s = 0; s < POOL; s++) if (!running.has(s) && waiting().length) loop(s);
+  if (!paused && getKey()) for (const [claude, n] of [[false, POOL], [true, CLAUDE_POOL]]) for (let s = 0; s < n; s++) if (!running.has(`${claude}${s}`) && next(claude)) loop(claude, s);
   showWork();
 }
 
-async function loop(slot) {
-  running.add(slot);
+async function claudeRead(blob) {
+  let img;
+  try { img = await createImageBitmap(blob); } catch { throw new Error('브라우저가 열 수 없는 이미지 형식입니다.'); }
+  return { result: await readWithClaude(img), preview: await makePreview(img) };
+}
+
+// 줄이 바뀌면 화면에 있는 결과의 줄 번호도 다시 맞춘다
+function rehit(im, ix) {
+  const r = results.find((x) => x.im === im);
+  if (!r) return;
+  r.hit = search([{ im, ix }], $('q').value).results[0]?.hit || new Set();
+  if ($('viewer').open && results[at]?.im === im) openViewer(at);
+}
+
+async function loop(claude, slot) {
+  const me = `${claude}${slot}`;
+  running.add(me);
   wake ??= navigator.wakeLock?.request('screen').catch(() => null);
   while (!paused) {
-    const item = waiting()[0];
+    const item = next(claude);
     if (!item) break;
     const { im } = item;
     busy.add(im.id);
     showWork();
     try {
-      const { result, preview } = await ask(slot, await fetchImage(im));
+      const blob = await fetchImage(im);
+      const { result, preview } = await (claude ? claudeRead(blob) : ask(slot, blob));
       if (images.get(im.id)?.im === im) { // 그사이 폴더를 지웠으면 저장하지 않는다
-        Object.assign(im, { status: 'done', error: '', w: result.width, h: result.height, lines: result.lines });
+        Object.assign(im, { status: 'done', error: '', w: result.width, h: result.height, lines: result.lines, by: claude ? 'claude' : '' });
+        again.delete(im.id);
         await db.saveResult(im, preview);
         item.ix = index(im);
         dropPreview(im.id);
+        rehit(im, item.ix);
       }
       failures = 0;
     } catch (e) {
-      if (e.kind === 'key' || (e.kind === 'busy' && ++failures >= 3)) {
+      if (e.kind === 'key' || e.kind === 'account' || (e.kind === 'busy' && ++failures >= 3)) {
         // 계속 보내면 제한만 길어지므로 멈춘다. 남은 이미지는 대기 상태로 둔다.
         paused = true;
         toast(e.message);
+      } else if (again.has(im.id)) { // 다시 읽기에 실패해도 있던 결과는 그대로 둔다
+        if (e.kind !== 'busy') { again.delete(im.id); toast(`${im.name}: ${e.message}`); }
+      } else if (e.kind === 'unread') {
+        local.add(im.id);
+        pump();
       } else if (e.kind !== 'busy' && images.has(im.id)) {
         im.status = 'error';
         im.error = e.message;
@@ -77,10 +108,11 @@ async function loop(slot) {
       }
     }
     busy.delete(im.id);
-    if (im.status !== 'wait') { round.done++; refreshSoon(); }
+    if (claude && $('viewer').open && results[at]?.im === im && !again.has(im.id)) { $('vClaude').disabled = false; $('vClaude').textContent = 'Claude로 다시 읽기'; }
+    if (!queued(im)) { round.done++; refreshSoon(); }
     showWork();
   }
-  running.delete(slot);
+  running.delete(me);
   if (!running.size) { (await wake)?.release?.(); wake = null; }
   showWork();
 }
@@ -93,6 +125,7 @@ function showWork() {
   $('workBar').max = round.total || 1;
   $('workBar').value = round.done;
   $('workText').textContent = paused ? `멈춤. ${left}장 남음` : `글자 읽는 중 ${round.done}/${round.total}`;
+  $('workClaude').hidden = !claudeKey() || claudeAuto() || !waiting().some(({ im }) => !byClaude(im));
   $('workBtn').textContent = paused ? '이어서 하기' : '잠시 멈춤';
 }
 $('workBtn').onclick = () => {
@@ -101,6 +134,23 @@ $('workBtn').onclick = () => {
   failures = 0;
   pump();
 };
+
+const cost = (n) => { const c = n * MODELS[claudeModel()].each; return c < 0.01 ? '1센트 미만' : `약 $${c.toFixed(2)}`; };
+const agree = (n) => confirm(`${n}장을 Claude ${MODELS[claudeModel()].name}로 읽을까요?\n\n예상 비용은 ${cost(n)}이고, 이미지가 Anthropic 서버로 전송됩니다.`);
+$('workClaude').onclick = () => {
+  if (!agree(waiting().length)) return;
+  setClaude({ auto: true });
+  paused = false;
+  failures = 0;
+  toast('이제 새 이미지는 Claude로 읽습니다. 설정에서 끌 수 있습니다.');
+  pump();
+};
+function reread(ims) {
+  ims.forEach((im) => again.add(im.id));
+  paused = false;
+  failures = 0;
+  pump();
+}
 
 /* ---------- 폴더 ---------- */
 async function syncSource(link, onProgress) {
@@ -120,7 +170,7 @@ async function syncSource(link, onProgress) {
     const old = images.get(f.id)?.im, twin = known.get(f.stamp);
     const from = [...new Set([...(old?.sources || []), link.id])];
     const im = old && old.stamp === f.stamp ? Object.assign(old, f, { sources: from }) 
-      : twin ? { ...f, sources: from, status: 'done', w: twin.w, h: twin.h, lines: twin.lines }
+      : twin ? { ...f, sources: from, status: 'done', w: twin.w, h: twin.h, lines: twin.lines, by: twin.by || '' }
       : { ...f, sources: from, status: 'wait', lines: [] };
     if (im !== old) { dropPreview(im.id); if (twin) reused++; }
     images.set(im.id, { im, ix: index(im) });
@@ -141,7 +191,7 @@ async function detach(sid, keep = new Set()) {
     im.sources = im.sources.filter((x) => x !== sid);
     (im.sources.length ? changed : gone).push(im);
   }
-  gone.forEach((im) => { images.delete(im.id); dropPreview(im.id); });
+  gone.forEach((im) => { images.delete(im.id); again.delete(im.id); dropPreview(im.id); });
   await db.removeImages(gone.map((im) => im.id));
   await db.put('images', ...changed);
 }
@@ -397,6 +447,9 @@ function openViewer(i) {
   $('vNext').disabled = i === results.length - 1;
   $('vDrive').href = pageUrl(im);
   $('vText').disabled = !im.lines.length;
+  $('vClaude').hidden = !claudeKey();
+  $('vClaude').disabled = again.has(im.id);
+  $('vClaude').textContent = again.has(im.id) ? 'Claude로 읽는 중…' : 'Claude로 다시 읽기';
   say('vState', '원본 불러오는 중…');
   const img = el('img', { alt: im.name });
   img.width = im.w; img.height = im.h;
@@ -409,6 +462,7 @@ function openViewer(i) {
     t.style.cssText = `left:${(a / im.w) * 100}%;top:${((b + (d - b) * 0.1) / im.h) * 100}%;font:${(size / im.w) * 100}cqw/1 "Malgun Gothic",sans-serif;transform:scaleX(${(c - a) / ((meter.measureText(l.text).width * size) / 100 || 1)})`;
     return t;
   }));
+  $('vBy').hidden = im.by !== 'claude';
   $('vLines').replaceChildren(...(im.lines.length ? im.lines.map((l, n) => el('div', {}, ...(hit.has(n) ? marked(l.text) : [l.text]))) : [el('p', { className: 'hint', textContent: '읽은 글자가 없습니다.' })]));
   if (!$('viewer').open) { $('viewer').showModal(); history.pushState({ viewer: 1 }, ''); }
   $('page').querySelector('.hit')?.scrollIntoView({ block: 'center' });
@@ -441,6 +495,7 @@ guard($('vCopy'), async () => {
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': original(im).then(toPng) })]);
   toast('이미지를 복사했습니다.');
 });
+$('vClaude').onclick = () => { reread([results[at].im]); $('vClaude').disabled = true; $('vClaude').textContent = 'Claude로 읽는 중…'; };
 guard($('vText'), async () => { await navigator.clipboard.writeText(results[at].im.lines.map((l) => l.text).join('\n')); toast('글자를 복사했습니다.'); });
 
 /* ---------- 여러 장 선택 ---------- */
@@ -448,7 +503,8 @@ function drawTray() {
   $('tray').hidden = !picking;
   if (!picking) return;
   $('trayCount').textContent = `${picking.size}장 선택`;
-  $('trayDown').disabled = $('trayShare').disabled = !picking.size;
+  $('trayDown').disabled = $('trayShare').disabled = $('trayClaude').disabled = !picking.size;
+  $('trayClaude').hidden = !claudeKey();
 }
 const setPicking = (v) => { picking = v; drawTray(); render(shown); };
 $('selectBtn').onclick = () => setPicking(new Set());
@@ -463,6 +519,7 @@ guard($('trayDown'), async () => {
   }
   toast(ok === ims.length ? `${ok}장을 내려받았습니다.` : `${ims.length}장 중 ${ok}장만 내려받았습니다.`);
 });
+$('trayClaude').onclick = () => { const ims = picked(); if (agree(ims.length)) { setPicking(null); reread(ims); } };
 guard($('trayShare'), async () => {
   const ims = picked();
   if (ims.length > 10) throw new Error('공유는 한 번에 10장까지 됩니다.');
@@ -482,6 +539,11 @@ function openSettings(why = '') {
   $('key').placeholder = hasBuiltInKey ? '이미 설정되어 있어 비워 둬도 됩니다' : 'AIza…';
   $('site').textContent = `${location.origin}/*`;
   $('keyHelp').open = !getKey();
+  $('cKey').value = claudeKey();
+  $('cModel').value = claudeModel();
+  $('cAuto').checked = claudeAuto();
+  $('cSpent').textContent = claudeSpent() ? `이 기기에서 지금까지 약 $${claudeSpent().toFixed(3)} 썼습니다. 정확한 금액은 Claude Console에서 볼 수 있습니다.` : '';
+  say('cMsg', '');
   say('keyMsg', why, !!why);
   say('moveMsg', '');
   if (!$('settings').open) $('settings').showModal();
@@ -493,6 +555,20 @@ $('keyForm').onsubmit = (e) => {
   $('settings').close();
   toast(getKey() ? '저장했습니다.' : 'API 키를 지웠습니다.');
   paused = false;
+  pump();
+};
+
+$('claudeForm').onsubmit = (e) => {
+  e.preventDefault();
+  const key = $('cKey').value.trim();
+  if (key && !key.startsWith('sk-ant-')) return say('cMsg', 'Claude API 키는 sk-ant-로 시작합니다.', true);
+  setClaude({ key, model: $('cModel').value, auto: $('cAuto').checked });
+  if (!key) again.clear();
+  $('settings').close();
+  toast(key ? 'Claude 설정을 저장했습니다.' : 'Claude 키를 지웠습니다.');
+  paused = false;
+  failures = 0;
+  drawTray();
   pump();
 };
 
