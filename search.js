@@ -1,10 +1,12 @@
+import { when } from './when.js';
+
 // OCR 결과는 띄어쓰기와 문장부호가 자주 어긋나므로 둘 다 빼고 비교한다.
 export const norm = (s) => {
   const n = s.normalize('NFKC').toLowerCase();
   return n.replace(/[^\p{L}\p{N}]+/gu, '') || n.replace(/\s+/g, '');
 };
 
-export function index(im) {
+export function index(im) { // t: 캡처한 때
   let key = '';
   const starts = [], keys = [];
   for (const l of im.lines || []) {
@@ -13,7 +15,7 @@ export function index(im) {
     keys.push(k);
     key += k;
   }
-  return { key, starts, keys, name: norm(im.name) };
+  return { key, starts, keys, name: norm(im.name), t: when(im) };
 }
 
 // 낱말마다 이어 붙인 전체 글자에서 찾는다. 줄이 바뀌며 끊긴 말도 찾을 수 있다.

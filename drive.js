@@ -4,7 +4,7 @@ import { API_KEY } from './config.js';
 const API = 'https://www.googleapis.com/drive/v3/files';
 const FOLDER = 'application/vnd.google-apps.folder';
 const SHORTCUT = 'application/vnd.google-apps.shortcut';
-const FIELDS = 'id,name,mimeType,size,modifiedTime,md5Checksum,resourceKey,shortcutDetails,thumbnailLink,imageMediaMetadata(width,height)';
+const FIELDS = 'id,name,mimeType,size,modifiedTime,md5Checksum,resourceKey,shortcutDetails,thumbnailLink,createdTime,imageMediaMetadata(width,height,time)';
 
 export const getKey = () => localStorage.getItem('driveKey') || API_KEY;
 export const setKey = (k) => (k ? localStorage.setItem('driveKey', k) : localStorage.removeItem('driveKey'));
@@ -64,7 +64,9 @@ const isResult = (f) => f.name.normalize('NFC').startsWith('캡처 글자 찾기
 
 const isImage = (m) => m.startsWith('image/') && m !== 'image/svg+xml';
 const thumbs = new Map(); // 이미지 서버 주소. 몇 시간 뒤 만료되므로 저장하지 않는다
-const toImage = (f, rk) => (thumbs.set(f.id, f.thumbnailLink || ''), { id: f.id, rk: f.resourceKey || rk || '', name: f.name, mime: f.mimeType, size: +f.size || 0, pw: f.imageMediaMetadata?.width || 0, ph: f.imageMediaMetadata?.height || 0, stamp: f.md5Checksum || f.modifiedTime });
+// 촬영 정보가 없으면 올린 날과 고친 날 중 이른 쪽. 올릴 때 원래 파일 날짜가 고친 날로 남는 경우가 많다
+const timeOf = (f) => f.imageMediaMetadata?.time?.replace(/^(\d+):(\d+):(\d+) /, '$1-$2-$3T') || [f.createdTime, f.modifiedTime].filter(Boolean).sort()[0] || '';
+const toImage = (f, rk) => (thumbs.set(f.id, f.thumbnailLink || ''), { id: f.id, rk: f.resourceKey || rk || '', name: f.name, mime: f.mimeType, size: +f.size || 0, pw: f.imageMediaMetadata?.width || 0, ph: f.imageMediaMetadata?.height || 0, time: timeOf(f), stamp: f.md5Checksum || f.modifiedTime });
 
 // 링크 하나가 가리키는 이미지를 모두 찾는다. 하위 폴더와 바로가기까지 따라간다.
 export async function listLink({ id, rk }, onProgress = () => {}) {

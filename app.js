@@ -5,7 +5,7 @@ import { makePreview } from './preview.js';
 import { MODELS, claudeKey, claudeModel, claudeAuto, claudeSpent, setClaude, readWithClaude } from './claude.js';
 
 // 옛 화면(index.html)에 새 코드가 얹혔으면 화면을 새로 받아 다시 연다
-const V = '1.1.2';
+const V = '1.2.0';
 if (document.documentElement.dataset.v !== V && navigator.onLine && sessionStorage.getItem('renewed') !== V) {
   sessionStorage.setItem('renewed', V);
   await Promise.allSettled(['./', 'index.html', 'styles.css'].map((f) => fetch(f, { cache: 'reload' })));
@@ -317,6 +317,18 @@ function markTone(img, box) {
   box.classList.toggle('dark', s / 192 < 110);
 }
 
+/* ---------- 보는 방법 ---------- */
+const look = { order: 'new', view: 'image', cols: '' };
+for (const k of Object.keys(look)) {
+  const s = $(k);
+  s.value = localStorage.getItem(`look.${k}`) ?? look[k];
+  if (s.selectedIndex < 0) s.value = look[k];
+  look[k] = s.value;
+  s.onchange = () => { look[k] = s.value; localStorage.setItem(`look.${k}`, s.value); render(); };
+}
+const monthOf = (t) => { const d = new Date(t); return t ? `${d.getFullYear()}-${d.getMonth()}` : ''; };
+const timeText = (t, opt) => new Date(t).toLocaleString('ko-KR', opt);
+
 /* ---------- 검색 결과 ---------- */
 const terms = () => $('q').value.trim().split(/\s+/).map(norm).filter(Boolean);
 
@@ -338,8 +350,8 @@ function marked(text) {
   return out;
 }
 
-function card({ im, hit }, i) {
-  const [first] = hit;
+function card({ im, hit, t }, i) {
+  const [first] = hit, only = look.view === 'text';
   const img = el('img', { alt: '', decoding: 'async' });
   img.dataset.id = im.id;
   const strip = el('span', { className: 'strip' }, img, ...[...hit].map((n) => hitBox(im.lines[n], im)));
@@ -348,10 +360,11 @@ function card({ im, hit }, i) {
   const tall = (im.h / im.w) * 100; // 카드 너비를 100으로 본 이미지 높이
   const mid = first === undefined ? 0 : ((im.lines[first].box[1] + im.lines[first].box[3]) / 2 / im.w) * 100;
   strip.style.setProperty('--y', tall <= 100 ? (100 - tall) / 2 : -Math.min(tall - 100, Math.max(0, mid - 50)));
-  const text = first === undefined ? im.lines.slice(0, 3).map((l) => l.text).join(' ') : [...hit].slice(0, 3).map((n) => im.lines[n].text).join(' … ');
+  const many = only ? 8 : 3;
+  const text = first === undefined ? im.lines.slice(0, many).map((l) => l.text).join(' ') : [...hit].slice(0, many).map((n) => im.lines[n].text).join(' … ');
   const b = el('button', { type: 'button', className: 'card' },
-    el('span', { className: 'shot' }, strip),
-    el('span', { className: 'cap' }, el('span', {}, ...(text ? marked(text) : ['읽은 글자 없음'])), el('small', { textContent: im.name })));
+    ...(only ? [] : [el('span', { className: 'shot' }, strip)]),
+    el('span', { className: 'cap' }, el('span', {}, ...(text ? marked(text) : ['읽은 글자 없음'])), ...(t ? [el('time', { textContent: timeText(t, { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }) })] : []), el('small', { textContent: im.name })));
   if (picking) b.setAttribute('aria-pressed', picking.has(im.id));
   b.onclick = () => {
     if (!picking) return openViewer(i);
@@ -359,12 +372,23 @@ function card({ im, hit }, i) {
     b.setAttribute('aria-pressed', picking.has(im.id));
     drawTray();
   };
-  lazy.observe(img);
+  if (!only) lazy.observe(img);
   return b;
 }
 
+let months = null, last; // 달마다 몇 장인지. 비슷한 글자로 찾았을 때는 비슷한 순서가 중요하므로 나누지 않는다
+function heading(t) {
+  const d = new Date(t), y = t ? d.getFullYear() : 0, out = [];
+  if (t && (last === undefined || !last || new Date(last).getFullYear() !== y)) out.push(el('h2', { className: 'year', textContent: `${y}년` }));
+  out.push(el('h3', { className: 'month' }, t ? `${d.getMonth() + 1}월` : '날짜 모름', el('span', { textContent: `${months.get(monthOf(t))}장` })));
+  return out;
+}
 function addPage() {
-  $('grid').append(...results.slice(shown, shown + PAGE).map((r, k) => card(r, shown + k)));
+  $('grid').append(...results.slice(shown, shown + PAGE).flatMap((r, k) => {
+    const head = months && (last === undefined || monthOf(last) !== monthOf(r.t)) ? heading(r.t) : [];
+    last = r.t;
+    return [...head, card(r, shown + k)];
+  }));
   shown = Math.min(results.length, shown + PAGE);
 }
 new IntersectionObserver((e) => { if (e[0].isIntersecting && shown < results.length) addPage(); }, { rootMargin: '800px' }).observe($('more'));
@@ -382,6 +406,17 @@ function render(keep = 0) {
   const pool = [...images.values()].filter(({ im }) => im.status === 'done' && (!f.value || im.sources.includes(f.value)));
   const r = search(pool, $('q').value);
   results = r.results;
+  for (const x of results) x.t = images.get(x.im.id).ix.t;
+  months = null;
+  last = undefined;
+  if (!r.fuzzy) {
+    const way = look.order === 'old' ? 1 : -1;
+    results.sort((a, b) => !a.t - !b.t || (a.t - b.t) * way || a.im.name.localeCompare(b.im.name, 'ko', { numeric: true }) * way);
+    months = new Map();
+    for (const x of results) months.set(monthOf(x.t), (months.get(monthOf(x.t)) || 0) + 1);
+  }
+  $('grid').className = `grid ${look.view}`;
+  $('grid').style.gridTemplateColumns = look.cols ? `repeat(${+look.cols}, minmax(0, 1fr))` : '';
   const asked = terms().length > 0;
   $('count').textContent = !asked ? `이미지 ${results.length}장`
     : r.fuzzy ? (results.length ? `똑같은 글자는 없고, 비슷한 글자가 있는 이미지 ${results.length}장` : '찾는 글자가 있는 이미지가 없습니다.')
@@ -457,6 +492,7 @@ function openViewer(i) {
   at = i;
   const { im, hit } = results[i];
   $('vName').textContent = im.name;
+  $('vWhen').textContent = results[i].t ? timeText(results[i].t, { dateStyle: 'long', timeStyle: 'short' }) : '';
   $('vPrev').disabled = i === 0;
   $('vNext').disabled = i === results.length - 1;
   $('vDrive').href = pageUrl(im);
@@ -623,5 +659,14 @@ for (const s of await db.all('sources')) sources.set(s.id, s);
 for (const im of await db.all('images')) images.set(im.id, { im, ix: index(im) });
 render();
 pump();
+// 예전 버전에서 읽은 이미지에는 날짜가 없다. 글자는 다시 읽지 않고 목록만 한 번 새로 받는다
+if (getKey() && navigator.onLine) (async () => {
+  let changed = false;
+  for (const s of [...sources.values()]) {
+    if (![...images.values()].some(({ im }) => im.sources.includes(s.id) && im.time === undefined)) continue;
+    try { await syncSource(s); changed = true; } catch { /* 다음에 열 때 다시 해 본다 */ }
+  }
+  if (changed) { refreshSoon(); pump(); }
+})();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 document.documentElement.dataset.ready = '1';
