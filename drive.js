@@ -4,7 +4,7 @@ import { API_KEY } from './config.js';
 const API = 'https://www.googleapis.com/drive/v3/files';
 const FOLDER = 'application/vnd.google-apps.folder';
 const SHORTCUT = 'application/vnd.google-apps.shortcut';
-const FIELDS = 'id,name,mimeType,size,modifiedTime,md5Checksum,resourceKey,shortcutDetails';
+const FIELDS = 'id,name,mimeType,size,modifiedTime,md5Checksum,resourceKey,shortcutDetails,thumbnailLink,imageMediaMetadata(width,height)';
 
 export const getKey = () => localStorage.getItem('driveKey') || API_KEY;
 export const setKey = (k) => (k ? localStorage.setItem('driveKey', k) : localStorage.removeItem('driveKey'));
@@ -45,7 +45,7 @@ async function call(url, { id, rk, tries = 3 } = {}) {
     }
     const busy = !res || res.status === 429 || res.status >= 500 || /rateLimit/i.test(reason);
     if (busy && n < tries) { await sleep(800 * 2 ** n + Math.random() * 400); continue; }
-    if (!res) throw new DriveError(navigator.onLine ? 'Google Drive가 응답하지 않습니다. 잠시 뒤 다시 시도해 주세요.' : '인터넷 연결이 끊겼습니다.', 'busy');
+    if (!res) throw new DriveError(navigator.onLine ? 'Google이 이 네트워크의 요청을 잠시 막은 것 같습니다. 조금 뒤 다시 시도해 주세요.' : '인터넷 연결이 끊겼습니다.', 'busy');
     if (busy) throw new DriveError('Google Drive 사용량 제한에 걸렸습니다. 잠시 뒤 다시 시도해 주세요.', 'busy');
     if (/API_KEY_INVALID|keyInvalid/.test(reason) || /API key not valid/.test(message)) throw new DriveError('API 키가 올바르지 않습니다.', 'key');
     if (/SERVICE_DISABLED|accessNotConfigured/.test(reason)) throw new DriveError('이 키의 프로젝트에서 Google Drive API가 꺼져 있습니다.', 'key');
@@ -63,7 +63,8 @@ export const RESULT_NAME = '캡처 글자 찾기 결과.json';
 const isResult = (f) => f.name.normalize('NFC').startsWith('캡처 글자 찾기 결과') && f.name.endsWith('.json');
 
 const isImage = (m) => m.startsWith('image/') && m !== 'image/svg+xml';
-const toImage = (f, rk) => ({ id: f.id, rk: f.resourceKey || rk || '', name: f.name, mime: f.mimeType, size: +f.size || 0, stamp: f.md5Checksum || f.modifiedTime });
+const thumbs = new Map(); // 이미지 서버 주소. 몇 시간 뒤 만료되므로 저장하지 않는다
+const toImage = (f, rk) => (thumbs.set(f.id, f.thumbnailLink || ''), { id: f.id, rk: f.resourceKey || rk || '', name: f.name, mime: f.mimeType, size: +f.size || 0, pw: f.imageMediaMetadata?.width || 0, ph: f.imageMediaMetadata?.height || 0, stamp: f.md5Checksum || f.modifiedTime });
 
 // 링크 하나가 가리키는 이미지를 모두 찾는다. 하위 폴더와 바로가기까지 따라간다.
 export async function listLink({ id, rk }, onProgress = () => {}) {
@@ -107,8 +108,36 @@ export async function listLink({ id, rk }, onProgress = () => {}) {
 
 export const fetchJson = async (f) => (await call(`${API}/${f.id}?alt=media&supportsAllDrives=true`, f)).json();
 
-export async function fetchImage(im) {
-  const res = await call(`${API}/${im.id}?alt=media&supportsAllDrives=true`, im);
+// 여러 장을 API(alt=media)로 받으면 Google이 자동화 요청으로 보고 네트워크째 막는다(2026-12-29 확인).
+// 이미지 서버의 =s0은 원본 파일을 그대로 주고 막히지 않으므로 먼저 쓴다. 바이트 수가 다르면 원본으로 치지 않는다.
+async function fromImageServer(im, exact) {
+  for (let n = 0; n < 3; n++) {
+    if (!thumbs.has(im.id)) { const f = await getMeta(im.id, im.rk); thumbs.set(im.id, f.thumbnailLink || ''); }
+    const link = thumbs.get(im.id);
+    if (!/^https:\/\/lh3\.googleusercontent\.com\/.+=s\d+$/.test(link)) return null;
+    let res = null;
+    try { res = await fetch(link.replace(/=s\d+$/, '=s0'), { referrerPolicy: 'no-referrer' }); } catch { /* 연결 끊김 */ }
+    if (res?.ok) {
+      const blob = await res.blob();
+      if (blob.size === im.size) return blob;
+      if (exact || !im.pw) return null;
+      try { // 다시 압축된 파일이라도 크기(화소)가 같으면 글자를 읽는 데는 쓸 수 있다
+        const b = await createImageBitmap(blob), same = Math.max(b.width, b.height) >= Math.max(im.pw, im.ph);
+        b.close();
+        return same ? blob : null;
+      } catch { return null; }
+    }
+    if (res && res.status < 500 && res.status !== 429) thumbs.delete(im.id); // 주소가 만료됨
+    else await sleep(1000 * 2 ** n + Math.random() * 500);
+  }
+  return null;
+}
+
+// exact: 다운로드·공유·복사처럼 원본 파일이어야 할 때
+export async function fetchImage(im, exact = false) {
+  const quick = await fromImageServer(im, exact);
+  if (quick) return quick.type.startsWith('image/') ? quick : new Blob([quick], { type: im.mime });
+  const res = await call(`${API}/${im.id}?alt=media&supportsAllDrives=true`, { ...im, tries: 1 });
   const blob = await res.blob();
   return blob.type.startsWith('image/') ? blob : new Blob([blob], { type: im.mime });
 }

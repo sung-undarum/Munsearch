@@ -29,7 +29,7 @@ const phone = navigator.maxTouchPoints > 0 && Math.min(screen.width, screen.heig
 const POOL = phone ? 1 : Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 4) / 3)));
 const workers = [];
 const busy = new Set();
-let round = { total: 0, done: 0 }, failures = 0, wake = null;
+let round = { total: 0, done: 0 }, failures = 0, wake = null, retry = 0, waits = 0;
 
 const CLAUDE_POOL = phone ? 4 : 8;
 const again = new Set(); // Claude로 다시 읽을 이미지. 새 결과가 나올 때까지 지금 결과로 계속 찾을 수 있다
@@ -90,12 +90,14 @@ async function loop(claude, slot) {
         dropPreview(im.id);
         rehit(im, item.ix);
       }
-      failures = 0;
+      failures = waits = 0;
     } catch (e) {
       if (e.kind === 'key' || e.kind === 'account' || (e.kind === 'busy' && ++failures >= 3)) {
         // 계속 보내면 제한만 길어지므로 멈춘다. 남은 이미지는 대기 상태로 둔다.
         paused = true;
         toast(e.message);
+        // 붐비거나 막힌 것이면 간격을 늘려 가며 알아서 다시 해 본다
+        if (e.kind === 'busy' && !retry) retry = setTimeout(() => { retry = 0; if (paused) { paused = false; failures = 0; pump(); } }, Math.min(15, 2 ** waits++) * 60000);
       } else if (again.has(im.id)) { // 다시 읽기에 실패해도 있던 결과는 그대로 둔다
         if (e.kind !== 'busy') { again.delete(im.id); toast(`${im.name}: ${e.message}`); }
       } else if (e.kind === 'unread') {
@@ -118,13 +120,14 @@ async function loop(claude, slot) {
 }
 
 function showWork() {
+  if (!paused && retry) { clearTimeout(retry); retry = 0; }
   const left = waiting().length + busy.size;
   if (!left) round = { total: 0, done: 0 };
   round.total = Math.max(round.total, round.done + left);
   $('work').hidden = !left;
   $('workBar').max = round.total || 1;
   $('workBar').value = round.done;
-  $('workText').textContent = paused ? `멈춤. ${left}장 남음` : `글자 읽는 중 ${round.done}/${round.total}`;
+  $('workText').textContent = paused ? `${retry ? '잠시 뒤 이어서 읽습니다' : '멈춤'}. ${left}장 남음` : `글자 읽는 중 ${round.done}/${round.total}`;
   $('workClaude').hidden = !claudeKey() || claudeAuto() || !waiting().some(({ im }) => !byClaude(im));
   $('workBtn').textContent = paused ? '이어서 하기' : '잠시 멈춤';
 }
@@ -398,7 +401,7 @@ $('filter').onchange = () => render();
 const originals = new Map();
 function original(im) {
   if (!originals.has(im.id)) {
-    const p = fetchImage(im);
+    const p = fetchImage(im, true);
     originals.set(im.id, p);
     p.catch(() => originals.delete(im.id));
     if (originals.size > 12) originals.delete(originals.keys().next().value);
