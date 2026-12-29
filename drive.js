@@ -112,7 +112,7 @@ export const fetchJson = async (f) => (await call(`${API}/${f.id}?alt=media&supp
 // 이미지 서버의 =s0은 원본 파일을 그대로 주고 막히지 않으므로 먼저 쓴다. 바이트 수가 다르면 원본으로 치지 않는다.
 async function fromImageServer(im, exact) {
   for (let n = 0; n < 3; n++) {
-    if (!thumbs.has(im.id)) { const f = await getMeta(im.id, im.rk); thumbs.set(im.id, f.thumbnailLink || ''); }
+    if (!thumbs.has(im.id)) { const { size, pw, ph } = toImage(await getMeta(im.id, im.rk), im.rk); Object.assign(im, { size, pw, ph }); }
     const link = thumbs.get(im.id);
     if (!/^https:\/\/lh3\.googleusercontent\.com\/.+=s\d+$/.test(link)) return null;
     let res = null;
@@ -120,9 +120,9 @@ async function fromImageServer(im, exact) {
     if (res?.ok) {
       const blob = await res.blob();
       if (blob.size === im.size) return blob;
-      if (exact || !im.pw) return null;
+      if (exact) return null;
       try { // 다시 압축된 파일이라도 크기(화소)가 같으면 글자를 읽는 데는 쓸 수 있다
-        const b = await createImageBitmap(blob), same = Math.max(b.width, b.height) >= Math.max(im.pw, im.ph);
+        const b = await createImageBitmap(blob), same = !im.pw || Math.max(b.width, b.height) >= Math.max(im.pw, im.ph);
         b.close();
         return same ? blob : null;
       } catch { return null; }

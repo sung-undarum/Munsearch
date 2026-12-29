@@ -4,6 +4,15 @@ import { index, search, norm } from './search.js';
 import { makePreview } from './preview.js';
 import { MODELS, claudeKey, claudeModel, claudeAuto, claudeSpent, setClaude, readWithClaude } from './claude.js';
 
+// 옛 화면(index.html)에 새 코드가 얹혔으면 화면을 새로 받아 다시 연다
+const V = '1.1.2';
+if (document.documentElement.dataset.v !== V && navigator.onLine && sessionStorage.getItem('renewed') !== V) {
+  sessionStorage.setItem('renewed', V);
+  await Promise.allSettled(['./', 'index.html', 'styles.css'].map((f) => fetch(f, { cache: 'reload' })));
+  location.reload();
+  await new Promise(() => {});
+}
+
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const PAGE = 60;
@@ -38,7 +47,8 @@ const local = new Set(); // Claude가 못 읽어서 이 기기에서 읽을 이�
 const queued = (im) => im.status === 'wait' || again.has(im.id);
 const byClaude = (im) => again.has(im.id) || (claudeAuto() && !local.has(im.id));
 const waiting = () => [...images.values()].filter(({ im }) => queued(im) && !busy.has(im.id));
-const next = (claude) => waiting().find(({ im }) => byClaude(im) === claude);
+const later = new Map(); // 받지 못한 이미지는 뒤로 미뤄 다른 이미지를 막지 않게 한다
+const next = (claude) => waiting().filter(({ im }) => byClaude(im) === claude).reduce((a, b) => (a && (later.get(a.im.id) || 0) <= (later.get(b.im.id) || 0) ? a : b), undefined);
 
 function ask(slot, blob) {
   const w = (workers[slot] ??= new Worker('ocr-worker.js', { type: 'module' }));
@@ -92,6 +102,7 @@ async function loop(claude, slot) {
       }
       failures = waits = 0;
     } catch (e) {
+      if (e.kind === 'busy') later.set(im.id, (later.get(im.id) || 0) + 1);
       if (e.kind === 'key' || e.kind === 'account' || (e.kind === 'busy' && ++failures >= 3)) {
         // 계속 보내면 제한만 길어지므로 멈춘다. 남은 이미지는 대기 상태로 둔다.
         paused = true;

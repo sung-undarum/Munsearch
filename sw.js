@@ -1,5 +1,5 @@
-const V = 'capture-search-1.1.1';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'drive.js', 'claude.js', 'store.js', 'search.js', 'ocr-core.js', 'preview.js', 'ocr-worker.js', 'manifest.webmanifest', 'icon.svg'];
+const V = 'capture-search-1.1.2';
+const SHELL = ['./', 'index.html', 'styles.css', 'boot.js', 'app.js', 'config.js', 'drive.js', 'claude.js', 'store.js', 'search.js', 'ocr-core.js', 'preview.js', 'ocr-worker.js', 'manifest.webmanifest', 'icon.svg'];
 const HEAVY = 'capture-search-models-1'; // 모델이나 vendor를 바꾸면 숫자를 올린다
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
@@ -18,7 +18,7 @@ self.addEventListener('fetch', (e) => {
       if (hit) return hit;
     }
     try {
-      const res = await fetch(e.request);
+      const res = await (heavy ? fetch(e.request) : fetch(e.request, { cache: 'no-cache' })); // 앱 파일은 늘 새것인지 확인한다
       if (res.ok) e.waitUntil(cache.put(e.request, res.clone()));
       return res;
     } catch (err) {
